@@ -112,6 +112,22 @@ pick() {
     sleep 0.2
 }
 
+echo "the popup"
+# The screen is dimmed in place: the popup has no colours of its own, even
+# where popup-style gives popups some (tmux 3.8's default is dark grey).
+recorder none 'hello world'
+inner set -g popup-style 'bg=colour52'
+rm -rf "$SCRATCH/tmp" && mkdir "$SCRATCH/tmp"
+TMUX="$SOCKET,0,0" TMPDIR="$SCRATCH/tmp" python3 "$CLICK" "$PANE" "$CLIENT" &
+pid=$!
+for _ in $(seq 50); do compgen -G "$SCRATCH/tmp/tmux-jump-click.*/ready" >/dev/null && break; sleep 0.1; done
+drawn="$(tmux -L "$OUTER" capture-pane -p -e)"
+tmux -L "$OUTER" send-keys Escape
+wait "$pid" 2>/dev/null || true
+inner set -gu popup-style
+expect "  ... shows the screen" yes "$(printf '%s' "$drawn" | sed 's/\x1b\[[0-9;]*m//g' | grep -q 'hello' && echo yes || echo no)"
+expect "  ... with no background of popup-style's" no "$(printf '%s' "$drawn" | grep -q '48;5;52' && echo yes || echo no)"
+
 echo "labels"
 # Labels never start another label, are unique, and get no shorter down the
 # list (nearest first); 30 places leave 25 one-key labels.

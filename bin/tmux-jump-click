@@ -396,7 +396,11 @@ def choose(pane, client, info, screen, first, last, cy, cx, mark=(-1, -1), histo
         cmd = ' '.join(shlex.quote(str(a)) for a in
                        [sys.executable, os.path.abspath(__file__), '--pick', screen_file,
                         first, last, cy, cx, *mark, out_file])
+        # -s: no colours of the popup's own. Newer tmux (3.8) gives popups a dark
+        # grey background by default (popup-style), which would lie over the
+        # whole pane as a curtain instead of the screen dimmed in place.
         subprocess.run(['tmux', 'display-popup', '-c', client, '-t', pane, '-E', '-B',
+                        '-s', 'bg=terminal,fg=terminal',
                         '-x', 'P', '-y', 'P', '-w', info['pane_width'],
                         '-h', info['pane_height'], cmd])
         if not os.path.exists(out_file):
