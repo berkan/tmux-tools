@@ -5,11 +5,18 @@
 #
 # A vocabulary is a file found by walking up from the pane's folder (one of
 # the names in @gloss-file, default .glossary), or the one @gloss-path names
-# (in any scope: pane, window, session or global). As it is, a line per term:
-#     NAME  GLOSS          (# comments)
+# (in any scope: pane, window, session or global). As it is, a line per term,
+# tab-separated, NAME<tab>GLOSS, or NAME alone for a term with no gloss; a
+# line starting # is a comment. In GLOSS, \n is a line break (the spaces
+# after it indent the line), \t a tab, \\ a backslash.
 # With @gloss-command, a command reads it instead ({} is the file) and prints
-# a JSON object a line: {"name": ..., "gloss": ..., "more": [lines...]}.
-# Terms are single words, letters, digits, _ and -; matched as written (case
+# a JSON object a line: {"name": ..., "gloss": ..., "more": [lines...]}, the
+# gloss's line breaks real ones. @gloss-pattern, an extended regex for the
+# word (no ^ or $), makes the words it matches terms too, with no gloss
+# unless the vocabulary has one: [A-Z][a-z]+([A-Z][a-z]+)+, every
+# WikiWord. In a gloss, #[...] is a tmux style
+# (#[fg=colour4], #[bold]); any other # shows as it is.
+# Terms are single words, letters, digits and _, matched as written (case
 # too), with punctuation around them.
 #
 #   tmux-gloss bind            bind the click (MouseUp1Pane, in the root and
@@ -36,10 +43,10 @@ import re
 import shlex
 import subprocess
 import sys
-import textwrap
 
 ME = os.path.abspath(__file__)
-NAME = re.compile(r'[A-Za-z0-9_-]+')
+NAME = re.compile(r'[A-Za-z0-9_]+')
+STYLE = re.compile(r'(#\[[^\]#]*\])')
 HOOK = 71                       # the hooks' index, so that bind replaces its own
 # A click's word, with punctuation around it, is one of the pane's terms.
 IS_TERM = '#{&&:#{@gloss-match},#{m/r:#{@gloss-match},#{mouse_word}}}'
@@ -70,13 +77,20 @@ def find(pane):
     return None
 
 
+def unescape(text):
+    """A .glossary GLOSS's escapes: \\n a line break, \\t a tab, \\\\ a backslash."""
+    return re.sub(r'\\([nt\\])', lambda m: {'n': '\n', 't': '\t', '\\': '\\'}[m.group(1)], text)
+
+
 def read_plain(path):
     out = []
     with open(path, encoding='utf-8') as f:
         for line in f:
-            parts = line.strip().split(None, 1)
-            if parts and not parts[0].startswith('#'):
-                out.append({'name': parts[0], 'gloss': parts[1] if len(parts) > 1 else ''})
+            line = line.rstrip('\r\n')
+            if not line.strip() or line.startswith('#'):
+                continue
+            name, _, gloss = line.partition('\t')
+            out.append({'name': name.strip(), 'gloss': unescape(gloss)})
     return out
 
 
@@ -120,14 +134,18 @@ def vocabulary(pane, path):
 def refresh(pane):
     path = find(pane)
     terms = vocabulary(pane, path) if path else {}
-    if not terms:
+    pattern = option(pane, '@gloss-pattern')
+    if not terms and not pattern:
         tmux('set-option', '-pu', '-t', pane, '@gloss-match')
         tmux('set-option', '-pu', '-t', pane, '@gloss-vocabulary')
         return {}, None
-    names = sorted(terms, key=len, reverse=True)
-    words = '|'.join(re.sub(r'([.^$*+?()\[\]{}|\\-])', r'\\\1', n) for n in names)
+    # Names are letters, digits and _: nothing in them to escape.
+    words = '|'.join([*sorted(terms, key=len, reverse=True), *([f'({pattern})'] if pattern else [])])
     tmux('set-option', '-p', '-t', pane, '@gloss-match', f'^[^A-Za-z0-9]*({words})[^A-Za-z0-9]*$')
-    tmux('set-option', '-p', '-t', pane, '@gloss-vocabulary', path)
+    if path:
+        tmux('set-option', '-p', '-t', pane, '@gloss-vocabulary', path)
+    else:
+        tmux('set-option', '-pu', '-t', pane, '@gloss-vocabulary')
     return terms, path
 
 
@@ -144,9 +162,39 @@ def tmux_quote(word):
     return "'" + word.replace("'", "'\"'\"'") + "'"
 
 
-def menu_text(s):
-    """S as a menu item's name shows it: # is a format's."""
-    return s.replace('#', '##')
+def menu_text(s, styles=False):
+    """S as a menu item's name shows it: # begins a format (#{...}, and
+    #(...) runs a command), so it is doubled; with STYLES, not in #[...]."""
+    if not styles:
+        return s.replace('#', '##')
+    return ''.join(part if STYLE.fullmatch(part) else part.replace('#', '##') for part in STYLE.split(s))
+
+
+def gloss_lines(paragraphs, width):
+    """The lines a gloss shows: each of its lines wrapped at WIDTH, keeping
+    its indentation; tabs as spaces to the next multiple of 4."""
+    out = []
+    for para in paragraphs:
+        for line in para.expandtabs(4).split('\n'):
+            body = line.lstrip(' ')
+            indent = line[:len(line) - len(body)]
+            out += wrap(body, width, indent)
+    return out
+
+
+def wrap(text, width, indent):
+    """TEXT's words in lines of WIDTH at most, each after INDENT, counting
+    what shows: #[...] styles take no room. A longer word has a line of its own."""
+    lines, line, used = [], '', 0
+    for word in text.split():
+        shown = len(STYLE.sub('', word))
+        if line and len(indent) + used + 1 + shown > width:
+            lines.append(indent + line)
+            line, used = '', 0
+        line, used = (f'{line} {word}', used + 1 + shown) if line else (word, shown)
+    if line or not lines:
+        lines.append(indent + line)
+    return lines
 
 
 def menu(pane, client, word, x, y):
@@ -158,12 +206,13 @@ def menu(pane, client, word, x, y):
 def menu_command(pane, client, word, x, y):
     terms, path = refresh(pane)
     name = re.sub(r'^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', '', word)
-    if name not in terms:
+    # The binding came here because tmux matched the word (a name, or
+    # @gloss-pattern): a word not in the vocabulary is the pattern's.
+    if not name:
         return ''
-    term = terms[name]
+    term = terms.get(name, {'gloss': '', 'more': []})
     width = max(20, int(option(pane, '@gloss-width') or 60))
-    text = [line for para in [term['gloss'], *term['more']] if para
-            for line in textwrap.wrap(para, width)] or ['(no gloss)']
+    text = gloss_lines([p for p in [term['gloss'], *term['more']] if p], width) or ['(no gloss)']
     actions = [('copy', 'y', f'run-shell "{ME} copy {name}"')]
     if option(pane, '@gloss-open'):
         actions.append(('open', 'o', f'run-shell -b "{ME} open {pane} {name}"'))
@@ -173,7 +222,7 @@ def menu_command(pane, client, word, x, y):
     cy = int(top) + int(y) + (1 if status != 'off' and position == 'top' else 0)
     # -y is the row below the menu's bottom border. Above the row clicked,
     # open last, on that row; with no room above, below it, open first.
-    rows = [('-' + menu_text(t), '', '') for t in text] + [('', '', '')] + [
+    rows = [('-' + (menu_text(t, styles=True) or ' '), '', '') for t in text] + [('', '', '')] + [
         (label, key, command) for label, key, command in actions]
     height = len(rows) + 2
     if cy + 2 - height >= 0:

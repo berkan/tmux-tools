@@ -29,15 +29,18 @@ expect() {
     else fail=$((fail + 1)); echo "  ✗ $name: want '$want', got '$got'"; fi
 }
 
-# A project with a vocabulary in the default form (.glossary: NAME  GLOSS),
-# a folder inside it, and another project with none.
+# A project with a vocabulary in the default form (.glossary: NAME, a tab,
+# GLOSS), a folder inside it, and another project with none.
 mkdir -p "$SCRATCH/proj/src" "$SCRATCH/other" "$SCRATCH/elsewhere"
-cat > "$SCRATCH/proj/.glossary" <<'EOF'
-# NAME  GLOSS
-Device    one of the person's machines, physical or virtual
-NodeKind  what a Node is: core or relay
-EOF
-printf 'Widget  a thing on a page\n' > "$SCRATCH/elsewhere/.glossary"
+printf '%s\n' '# NAME<tab>GLOSS' \
+    $'Device\tone of the person\'s machines, physical or virtual' \
+    $'NodeKind\twhat a Node is:\\n  core, or\\n  relay; #[fg=colour4]see#[default] Node #{pane_id} #(date)' \
+    'Bare' \
+    $'Not a name\twith spaces' \
+    $'Has-dash\tnot a name either' \
+    $'Long\tline\\n    an indented line long enough to wrap at the width, which is forty here' \
+    > "$SCRATCH/proj/.glossary"
+printf 'Widget\ta thing on a page\n' > "$SCRATCH/elsewhere/.glossary"
 
 # The program: the lines given; with MOUSE=1 it turns the mouse on and logs
 # each press and release it gets (SGR: "M" press, "m" release).
@@ -74,6 +77,8 @@ prog "$SCRATCH/proj/src" 'the Device runs'
 expect "found above the pane's folder" "$SCRATCH/proj/.glossary" "$(tmux show -pqv -t "$PANE" @gloss-vocabulary)"
 expect "  ... a term matches, with punctuation around it" "1 1" "$(matches Device) $(matches '(NodeKind),')"
 expect "  ... not another case, nor a longer word" "0 0" "$(matches device) $(matches Devices)"
+expect "  ... a name alone: a term with no gloss" "1" "$(matches Bare)"
+expect "  ... a name with a space or a dash: none" "0 0 0 0" "$(matches Not) $(matches name) $(matches Has) $(matches Has-dash)"
 prog "$SCRATCH/other" 'nothing here'
 expect "none above: nothing matches" "0" "$(matches Device)"
 tmux set -g @gloss-path "$SCRATCH/elsewhere/.glossary"
@@ -97,6 +102,41 @@ expect "  ... once, until the file changes" 1 "$(wc -l < "$SCRATCH/vocab-cmd.log
 rm "$SCRATCH/other/model.md"
 tmux set -gu @gloss-file
 tmux set -gu @gloss-command
+
+echo "a gloss's lines: the menu's command"
+tmux set -g @gloss-width 40
+prog "$SCRATCH/proj/src" 'the Device'
+lines() { "$GLOSS" menu "$PANE" client "$1" 4 12; python3 -c '
+import shlex, sys
+words = shlex.split(open(sys.argv[1]).read())
+items = words[words.index("--") + 1:]
+for i in range(0, len(items)):
+    if items[i].startswith("-"): print(items[i][1:])' "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
+expect "\\n a line break, the spaces after it kept; #[style] passed, any other # shown as it is" \
+"what a Node is:
+  core, or
+  relay; #[fg=colour4]see#[default] Node ##{pane_id} ##(date)" "$(lines NodeKind)"
+expect "  ... a line wrapped keeps its indentation" \
+"line
+    an indented line long enough to wrap
+    at the width, which is forty here" "$(lines Long)"
+expect "  ... no gloss: says so" "(no gloss)" "$(lines Bare)"
+tmux set -gu @gloss-width
+
+echo "@gloss-pattern: terms by a regex"
+tmux set -g @gloss-pattern '[A-Z][a-z]+([A-Z][a-z]+)+'
+prog "$SCRATCH/other" 'a SprocketCog'
+expect "words it matches are terms, with punctuation around" "1 1 0 0" \
+    "$(matches SprocketCog) $(matches '(GearBox),') $(matches Sprocket) $(matches sprocketCog)"
+expect "  ... with no gloss" "(no gloss)" "$(lines GearBox)"
+prog "$SCRATCH/proj/src" 'the Device'
+expect "  ... beside a vocabulary's" "1 1" "$(matches GearBox) $(matches Device)"
+expect "  ... whose own gloss wins" "what a Node is:" "$(lines NodeKind | head -1)"
+tmux set -p -t "$PANE" @gloss-pattern 'Gear[0-9]+'
+"$GLOSS" refresh "$PANE"
+expect "  ... a pane's own, instead of the global one" "1 0" "$(matches Gear12) $(matches GearBox)"
+tmux set -pu -t "$PANE" @gloss-pattern
+tmux set -gu @gloss-pattern
 
 echo "a click on a term"
 mkdir -p "$SCRATCH/o"
@@ -126,6 +166,12 @@ click 7 11
 expect "a second click in place opens it, with the vocabulary's file" "Device $SCRATCH/proj/.glossary" "$(cat "$SCRATCH/opened" 2>/dev/null)"
 expect "  ... and the menu is gone" no "$(screen | grep -qF '─Device─' && echo yes || echo no)"
 
+MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' 'a NodeKind here'
+click 4 11
+expect "a styled gloss, sourced: the style unseen, #{} and #() shown, not run" yes \
+    "$(screen | grep -qF 'relay; see Node #{pane_id} #(date)' && echo yes || echo no)"
+expect "  ... indented lines as written" yes "$(screen | grep -qF '│   core, or' && echo yes || echo no)"
+O send-keys q; sleep 0.3
 MOUSE=1 prog "$SCRATCH/proj/src" '' 'the Device on the second row'
 click 7 2
 expect "near the top: below the row, open its first item, on the row clicked" "yes yes" \
