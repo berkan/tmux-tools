@@ -274,8 +274,10 @@ def bind():
         tmux(*args, *([before] if before else []))
     refresh_ = f'run-shell -b "{me} refresh #{{pane_id}}"'
     for hook in ('pane-focus-in', 'window-pane-changed', 'session-window-changed', 'client-session-changed',
-                 'after-split-window', 'after-new-window', 'after-respawn-pane'):
-        tmux('set-hook', '-g', f'{hook}[{HOOK}]', refresh_)
+                 'after-split-window', 'after-new-window'):
+        done = subprocess.run(['tmux', 'set-hook', '-g', f'{hook}[{HOOK}]', refresh_], capture_output=True, text=True)
+        if done.returncode:
+            print(f'tmux-gloss: hook {hook}: {done.stderr.strip()}', file=sys.stderr)
 
 
 def main(argv):

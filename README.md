@@ -414,8 +414,8 @@ vocabulary.
 
 tmux tells a click on a term from any other itself, from a regex of the
 pane's terms and `@gloss-pattern` (the pane option `@gloss-match`), so
-other clicks cost nothing; it is made when a pane gets the focus, is split,
-opened or respawned, and again when its file changes; after changing
+other clicks cost nothing; it is made when a pane gets the focus, is split or
+opened, and again when its file changes; after changing
 `@gloss-pattern` or `@gloss-path`, `tmux-gloss refresh PANE` makes it at
 once (otherwise the pane's next focus does). A vocabulary read by a command is kept, under
 `~/.cache/tmux-gloss/`, until its file or the command changes.

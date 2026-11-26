@@ -60,7 +60,7 @@ tmux -f /dev/null new-session -d -x 80 -y 20 -c "$SCRATCH/proj/src" 'sleep 600'
 tmux set -g mouse on
 tmux set -s escape-time 0
 PANE=$(tmux display -p '#{pane_id}')
-"$GLOSS" bind
+expect "bind: nothing refused" "" "$("$GLOSS" bind 2>&1)"
 
 # prog [DIR] LINE...: the pane runs the program in DIR, under LINEs.
 prog() {
