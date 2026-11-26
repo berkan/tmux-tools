@@ -1,0 +1,158 @@
+#!/usr/bin/env bash
+# Tests for bin/tmux-gloss: a click on a term of the pane's vocabulary opens a
+# menu with its gloss; a second click in place opens it. A scratch tmux server
+# runs a program that prints some text (and, with the mouse on, logs the clicks
+# it gets); a client of it runs in a pane of a second server, which is sent the
+# mouse as a terminal sends it. Needs tmux and python3, no Docker.
+#
+#   bash tests/gloss.test.sh
+
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+GLOSS="$HERE/../bin/tmux-gloss"
+SCRATCH="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/tmux-gloss-test.XXXXXX")" && pwd -P)"
+export TMUX_TMPDIR="$SCRATCH" XDG_CACHE_HOME="$SCRATCH/cache"
+unset TMUX
+cleanup() {
+    TMUX_TMPDIR="$SCRATCH/o" tmux kill-server 2>/dev/null || true
+    tmux kill-server 2>/dev/null || true
+    rm -rf "$SCRATCH"
+}
+trap cleanup EXIT
+
+pass=0
+fail=0
+expect() {
+    local name="$1" want="$2" got="$3"
+    if [ "$got" = "$want" ]; then pass=$((pass + 1)); echo "  ✓ $name"
+    else fail=$((fail + 1)); echo "  ✗ $name: want '$want', got '$got'"; fi
+}
+
+# A project with a vocabulary in the default form (.glossary: NAME  GLOSS),
+# a folder inside it, and another project with none.
+mkdir -p "$SCRATCH/proj/src" "$SCRATCH/other" "$SCRATCH/elsewhere"
+cat > "$SCRATCH/proj/.glossary" <<'EOF'
+# NAME  GLOSS
+Device    one of the person's machines, physical or virtual
+NodeKind  what a Node is: core or relay
+EOF
+printf 'Widget  a thing on a page\n' > "$SCRATCH/elsewhere/.glossary"
+
+# The program: the lines given; with MOUSE=1 it turns the mouse on and logs
+# each press and release it gets (SGR: "M" press, "m" release).
+cat > "$SCRATCH/prog.py" <<'EOF'
+import os, re, sys, tty
+tty.setraw(0)
+if os.environ.get('MOUSE'):
+    os.write(1, b'\x1b[?1000h\x1b[?1006h')
+os.write(1, ('\r\n'.join(sys.argv[2:]) + '\r\n').encode())
+log = open(sys.argv[1], 'a', buffering=1)
+while True:
+    for m in re.finditer(r'\x1b\[<(\d+);(\d+);(\d+)([Mm])', os.read(0, 1024).decode()):
+        log.write(f'{m[4]} {m[2]} {m[3]}\n')
+EOF
+
+tmux -f /dev/null new-session -d -x 80 -y 20 -c "$SCRATCH/proj/src" 'sleep 600'
+tmux set -g mouse on
+tmux set -s escape-time 0
+PANE=$(tmux display -p '#{pane_id}')
+"$GLOSS" bind
+
+# prog [DIR] LINE...: the pane runs the program in DIR, under LINEs.
+prog() {
+    local dir="$1"; shift
+    : > "$SCRATCH/clicks"
+    tmux respawn-pane -k -t "$PANE" -c "$dir" -e "MOUSE=${MOUSE:-}" python3 "$SCRATCH/prog.py" "$SCRATCH/clicks" "$@"
+    sleep 0.4
+    "$GLOSS" refresh "$PANE"
+}
+matches() { tmux set -p -t "$PANE" @w "$1"; tmux display -p -t "$PANE" '#{&&:#{@gloss-match},#{m/r:#{@gloss-match},#{@w}}}'; }
+
+echo "the pane's vocabulary"
+prog "$SCRATCH/proj/src" 'the Device runs'
+expect "found above the pane's folder" "$SCRATCH/proj/.glossary" "$(tmux show -pqv -t "$PANE" @gloss-vocabulary)"
+expect "  ... a term matches, with punctuation around it" "1 1" "$(matches Device) $(matches '(NodeKind),')"
+expect "  ... not another case, nor a longer word" "0 0" "$(matches device) $(matches Devices)"
+prog "$SCRATCH/other" 'nothing here'
+expect "none above: nothing matches" "0" "$(matches Device)"
+tmux set -g @gloss-path "$SCRATCH/elsewhere/.glossary"
+prog "$SCRATCH/other" 'a Widget'
+expect "@gloss-path names one instead" "1 0" "$(matches Widget) $(matches Device)"
+tmux set -gu @gloss-path
+cat > "$SCRATCH/vocab-cmd" <<EOF
+#!/bin/sh
+echo "\$1" >> "$SCRATCH/vocab-cmd.log"
+printf '%s\n' '{"name": "Gadget", "gloss": "from the command", "more": ["level: Things"]}'
+EOF
+chmod +x "$SCRATCH/vocab-cmd"
+tmux set -g @gloss-file 'model.md .glossary'
+tmux set -g @gloss-command "$SCRATCH/vocab-cmd {}"
+printf 'whatever\n' > "$SCRATCH/other/model.md"
+prog "$SCRATCH/other" 'a Gadget'
+expect "@gloss-file and @gloss-command: another file, read by a command" "1 $SCRATCH/other/model.md" \
+    "$(matches Gadget) $(cat "$SCRATCH/vocab-cmd.log")"
+"$GLOSS" refresh "$PANE"
+expect "  ... once, until the file changes" 1 "$(wc -l < "$SCRATCH/vocab-cmd.log" | tr -d ' ')"
+rm "$SCRATCH/other/model.md"
+tmux set -gu @gloss-file
+tmux set -gu @gloss-command
+
+echo "a click on a term"
+mkdir -p "$SCRATCH/o"
+TMUX_TMPDIR="$SCRATCH/o" tmux -f /dev/null new-session -d -x 80 -y 21 "env -u TMUX TMUX_TMPDIR=$SCRATCH tmux attach"
+TMUX_TMPDIR="$SCRATCH/o" tmux set -s escape-time 0
+sleep 0.8
+O() { TMUX_TMPDIR="$SCRATCH/o" tmux "$@"; }
+screen() { O capture-pane -p; }
+# click X Y (1-based, as the terminal reports them); drag X1 X2 Y
+click() { O send-keys -l $'\e[<0;'"$1;$2M"; O send-keys -l $'\e[<0;'"$1;$2m"; sleep 0.6; }
+drag() { O send-keys -l $'\e[<0;'"$1;$3M"; O send-keys -l $'\e[<32;'"$2;$3M"; O send-keys -l $'\e[<0;'"$2;$3m"; sleep 0.6; }
+cat > "$SCRATCH/opener" <<EOF
+#!/bin/sh
+echo "\$*" > "$SCRATCH/opened"
+EOF
+chmod +x "$SCRATCH/opener"
+tmux set -g @gloss-open "$SCRATCH/opener {name} {}"
+
+MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' 'the Device runs here'
+click 7 11
+expect "a menu, its title the term" yes "$(screen | grep -qF '─Device─' && echo yes || echo no)"
+expect "  ... with its gloss" yes "$(screen | grep -qF "one of the person's machines" && echo yes || echo no)"
+expect "  ... its last item, open, on the row clicked" yes "$(screen | sed -n 11p | grep -qF 'open' && echo yes || echo no)"
+expect "the program got the click too" "M 7 11
+m 7 11" "$(cat "$SCRATCH/clicks")"
+click 7 11
+expect "a second click in place opens it, with the vocabulary's file" "Device $SCRATCH/proj/.glossary" "$(cat "$SCRATCH/opened" 2>/dev/null)"
+expect "  ... and the menu is gone" no "$(screen | grep -qF '─Device─' && echo yes || echo no)"
+
+MOUSE=1 prog "$SCRATCH/proj/src" '' 'the Device on the second row'
+click 7 2
+expect "near the top: below the row, open its first item, on the row clicked" "yes yes" \
+    "$(screen | grep -qF '─Device─' && echo yes || echo no) $(screen | sed -n 2p | grep -qF 'open' && echo yes || echo no)"
+O send-keys q; sleep 0.3
+expect "  ... q closes it" no "$(screen | grep -qF '─Device─' && echo yes || echo no)"
+# A lone Escape is held a moment on its way through the two servers.
+click 7 2; O send-keys Escape; sleep 1.2
+expect "  ... Escape closes it" no "$(screen | grep -qF '─Device─' && echo yes || echo no)"
+
+MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' 'the Device runs here'
+click 2 6
+expect "a click on another word: no menu" no "$(screen | grep -qF '┌' && echo yes || echo no)"
+expect "  ... the program got it as ever" "M 2 6
+m 2 6" "$(cat "$SCRATCH/clicks")"
+prog "$SCRATCH/proj/src" '' '' '' '' '' 'the Device runs here'
+drag 6 12 6
+expect "a drag from a term: no menu" no "$(screen | grep -qF '┌' && echo yes || echo no)"
+tmux send -t "$PANE" -X cancel 2>/dev/null || true
+
+echo "in copy mode"
+prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' 'the Device runs here'
+tmux copy-mode -t "$PANE"
+click 7 10
+expect "a click on a term: the menu too" yes "$(screen | grep -qF '─Device─' && echo yes || echo no)"
+O send-keys Escape; sleep 0.3
+
+echo
+echo "$pass passed, $fail failed"
+[ "$fail" -eq 0 ]

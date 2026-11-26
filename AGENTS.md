@@ -15,6 +15,7 @@ every change to keys, options, files or the dabbrev language.
   - `bash tests/link.test.sh`, `bash tests/jump-click.test.sh`,
     `bash tests/expand-region.test.sh`, `bash tests/electric-pair.test.sh`,
     `bash tests/slurp.test.sh`, `bash tests/scroll.test.sh`,
+    `bash tests/gloss.test.sh`,
     `bash tests/entry.test.sh`, `bash tests/install.test.sh`
   `link` also has to pass on tmux 3.4 (copy mode keeps no links there).
   On Linux too (/bin/sh is dash there: give a pane its program as

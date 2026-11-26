@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+# tmux-gloss — a click on a term of the pane's vocabulary opens a small menu
+# by it: the term, its gloss, copy, and open (when @gloss-open says how). The
+# menu's open is under the pointer, so a second click in place opens the term.
+#
+# A vocabulary is a file found by walking up from the pane's folder (one of
+# the names in @gloss-file, default .glossary), or the one @gloss-path names
+# (in any scope: pane, window, session or global). As it is, a line per term:
+#     NAME  GLOSS          (# comments)
+# With @gloss-command, a command reads it instead ({} is the file) and prints
+# a JSON object a line: {"name": ..., "gloss": ..., "more": [lines...]}.
+# Terms are single words, letters, digits, _ and -; matched as written (case
+# too), with punctuation around them.
+#
+#   tmux-gloss bind            bind the click (MouseUp1Pane, in the root and
+#                              copy-mode tables, around what was bound there)
+#                              and the hooks that keep each pane's terms
+#   tmux-gloss refresh PANE    PANE's vocabulary: its terms as a regex in the
+#                              pane option @gloss-match, the file in
+#                              @gloss-vocabulary (read again when it changes)
+#   tmux-gloss menu PANE CLIENT WORD X Y
+#                              the menu for WORD, clicked at X Y in PANE, as
+#                              a display-menu command in menu_file(PANE),
+#                              which the click's binding sources: a menu
+#                              opened by a command takes no clicks, one
+#                              opened by the click's own binding does
+#   tmux-gloss open PANE NAME  @gloss-open, its {name} NAME, {} the file
+#   tmux-gloss copy NAME       NAME to tmux's buffer and the clipboard
+#
+# Nothing is run on a click that is not on a term: tmux decides it from
+# @gloss-match. A click on a term still reaches the program, as any click.
+import hashlib
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import textwrap
+
+ME = os.path.abspath(__file__)
+NAME = re.compile(r'[A-Za-z0-9_-]+')
+HOOK = 71                       # the hooks' index, so that bind replaces its own
+# A click's word, with punctuation around it, is one of the pane's terms.
+IS_TERM = '#{&&:#{@gloss-match},#{m/r:#{@gloss-match},#{mouse_word}}}'
+
+
+def tmux(*args):
+    return subprocess.run(['tmux', *args], capture_output=True, text=True).stdout.rstrip('\n')
+
+
+def option(pane, name):
+    """NAME as PANE sees it: the pane's, else its window's, session's or the global one."""
+    return tmux('display-message', '-p', '-t', pane, f'#{{{name}}}')
+
+
+def find(pane):
+    path = option(pane, '@gloss-path')
+    if path:
+        path = os.path.expanduser(path)
+        return path if os.path.isfile(path) else None
+    names = (option(pane, '@gloss-file') or '.glossary').split()
+    folder = tmux('display-message', '-p', '-t', pane, '#{pane_current_path}')
+    while folder:
+        for name in names:
+            if os.path.isfile(os.path.join(folder, name)):
+                return os.path.join(folder, name)
+        up = os.path.dirname(folder)
+        folder = up if up != folder else ''
+    return None
+
+
+def read_plain(path):
+    out = []
+    with open(path, encoding='utf-8') as f:
+        for line in f:
+            parts = line.strip().split(None, 1)
+            if parts and not parts[0].startswith('#'):
+                out.append({'name': parts[0], 'gloss': parts[1] if len(parts) > 1 else ''})
+    return out
+
+
+def vocabulary(pane, path):
+    """PATH's terms, {name: {gloss, more}}, cached until the file or the command changes."""
+    command = option(pane, '@gloss-command')
+    st = os.stat(path)
+    stamp = [st.st_mtime_ns, st.st_size, command]
+    cache = os.path.join(cache_dir(), hashlib.sha256(path.encode()).hexdigest()[:16] + '.json')
+    try:
+        with open(cache) as f:
+            kept = json.load(f)
+        if kept['stamp'] == stamp:
+            return kept['terms']
+    except (OSError, ValueError, KeyError):
+        pass
+    if command:
+        done = subprocess.run(['sh', '-c', command.replace('{}', shlex.quote(path))],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL)
+        entries = []
+        for line in done.stdout.splitlines():
+            try:
+                entries.append(json.loads(line))
+            except ValueError:
+                pass
+        if done.returncode and not entries:
+            tmux('display-message', f'tmux-gloss: @gloss-command failed: {(done.stderr.strip() or "no output").splitlines()[-1]}')
+    else:
+        entries = read_plain(path)
+    terms = {}
+    for e in entries:
+        name = str(e.get('name') or '')
+        if NAME.fullmatch(name):
+            terms[name] = {'gloss': str(e.get('gloss') or ''), 'more': [str(m) for m in e.get('more') or []]}
+    os.makedirs(os.path.dirname(cache), exist_ok=True)
+    with open(cache, 'w') as f:
+        json.dump({'stamp': stamp, 'terms': terms}, f)
+    return terms
+
+
+def refresh(pane):
+    path = find(pane)
+    terms = vocabulary(pane, path) if path else {}
+    if not terms:
+        tmux('set-option', '-pu', '-t', pane, '@gloss-match')
+        tmux('set-option', '-pu', '-t', pane, '@gloss-vocabulary')
+        return {}, None
+    names = sorted(terms, key=len, reverse=True)
+    words = '|'.join(re.sub(r'([.^$*+?()\[\]{}|\\-])', r'\\\1', n) for n in names)
+    tmux('set-option', '-p', '-t', pane, '@gloss-match', f'^[^A-Za-z0-9]*({words})[^A-Za-z0-9]*$')
+    tmux('set-option', '-p', '-t', pane, '@gloss-vocabulary', path)
+    return terms, path
+
+
+def cache_dir():
+    return os.path.join(os.environ.get('XDG_CACHE_HOME') or os.path.expanduser('~/.cache'), 'tmux-gloss')
+
+
+def menu_file(pane):
+    return os.path.join(cache_dir(), f'menu-{pane.lstrip("%")}.tmux')
+
+
+def tmux_quote(word):
+    """WORD as one word of a tmux command line: single quotes take it as it is."""
+    return "'" + word.replace("'", "'\"'\"'") + "'"
+
+
+def menu_text(s):
+    """S as a menu item's name shows it: # is a format's."""
+    return s.replace('#', '##')
+
+
+def menu(pane, client, word, x, y):
+    os.makedirs(cache_dir(), exist_ok=True)
+    with open(menu_file(pane), 'w') as f:
+        f.write(menu_command(pane, client, word, x, y))
+
+
+def menu_command(pane, client, word, x, y):
+    terms, path = refresh(pane)
+    name = re.sub(r'^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', '', word)
+    if name not in terms:
+        return ''
+    term = terms[name]
+    width = max(20, int(option(pane, '@gloss-width') or 60))
+    text = [line for para in [term['gloss'], *term['more']] if para
+            for line in textwrap.wrap(para, width)] or ['(no gloss)']
+    actions = [('copy', 'y', f'run-shell "{ME} copy {name}"')]
+    if option(pane, '@gloss-open'):
+        actions.append(('open', 'o', f'run-shell -b "{ME} open {pane} {name}"'))
+    left, top, status, position = tmux('display-message', '-p', '-t', pane,
+                                       '#{pane_left} #{pane_top} #{status} #{status-position}').split()
+    cx = int(left) + int(x)
+    cy = int(top) + int(y) + (1 if status != 'off' and position == 'top' else 0)
+    # -y is the row below the menu's bottom border. Above the row clicked,
+    # open last, on that row; with no room above, below it, open first.
+    rows = [('-' + menu_text(t), '', '') for t in text] + [('', '', '')] + [
+        (label, key, command) for label, key, command in actions]
+    height = len(rows) + 2
+    if cy + 2 - height >= 0:
+        at_y = cy + 2
+    else:
+        rows.reverse()
+        at_y = cy - 1 + height
+    items = [w for row in rows for w in (row if row[0] else ('',))]
+    args = ['display-menu', '-t', pane, '-x', str(max(0, cx - 2)), '-y', str(at_y), '-T', menu_text(name), '--', *items]
+    return ' '.join(tmux_quote(a) for a in args) + '\n'
+
+
+def open_(pane, name):
+    command = option(pane, '@gloss-open')
+    path = tmux('show-options', '-pqv', '-t', pane, '@gloss-vocabulary')
+    if not command:
+        return
+    line = command.replace('{name}', shlex.quote(name)).replace('{}', shlex.quote(path))
+    done = subprocess.run(['sh', '-c', line], capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    if done.returncode:
+        tmux('display-message', f'tmux-gloss: @gloss-open: {(done.stderr.strip() or f"exit {done.returncode}").splitlines()[-1]}')
+
+
+def copy(name):
+    # -w also sets the clipboard, through the client's terminal.
+    if subprocess.run(['tmux', 'set-buffer', '-w', '--', name], stderr=subprocess.DEVNULL).returncode:
+        tmux('set-buffer', '--', name)
+
+
+def bound(table, key):
+    """What KEY runs in TABLE, or '' (this tool's own binding does not count)."""
+    m = re.match(rf'bind-key\s+(?:-r\s+)?-T\s+{re.escape(table)}\s+{key}\s+(.*)', tmux('list-keys', '-T', table, key))
+    if not m or ME in m.group(1):
+        return ''
+    return m.group(1)
+
+
+def bind():
+    me = shlex.quote(ME)
+    # Not run-shell -b: the menu's command is written before it is sourced.
+    menu_path = os.path.join(cache_dir(), 'menu-#{s/%//:pane_id}.tmux')
+    run = (f'run-shell "{me} menu #{{pane_id}} #{{client_name}} #{{q:mouse_word}} #{{mouse_x}} #{{mouse_y}}" ; '
+           f'source-file -qF {tmux_quote(menu_path)}')
+    for table, passed in (('root', 'send-keys -M'), ('copy-mode', ''), ('copy-mode-vi', '')):
+        before = bound(table, 'MouseUp1Pane') or passed
+        # In the root table the click goes on to the program, term or not.
+        on_term = f'{passed} ; {run}' if passed else run
+        args = ['bind-key', '-T', table, 'MouseUp1Pane', 'if-shell', '-F', IS_TERM, on_term]
+        tmux(*args, *([before] if before else []))
+    refresh_ = f'run-shell -b "{me} refresh #{{pane_id}}"'
+    for hook in ('pane-focus-in', 'window-pane-changed', 'session-window-changed', 'client-session-changed',
+                 'after-split-window', 'after-new-window', 'after-respawn-pane'):
+        tmux('set-hook', '-g', f'{hook}[{HOOK}]', refresh_)
+
+
+def main(argv):
+    cmd, rest = (argv[0], argv[1:]) if argv else ('', [])
+    if cmd == 'bind' and not rest:
+        bind()
+    elif cmd == 'refresh' and len(rest) == 1:
+        refresh(rest[0])
+    elif cmd == 'menu' and len(rest) == 5:
+        menu(*rest)
+    elif cmd == 'open' and len(rest) == 2:
+        open_(*rest)
+    elif cmd == 'copy' and len(rest) == 1:
+        copy(rest[0])
+    else:
+        print(__doc__ or open(ME).read().split('import')[0], file=sys.stderr)
+        sys.exit(2)
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

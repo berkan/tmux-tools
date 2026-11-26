@@ -15,6 +15,7 @@ named.
 | `quote-reply` | paste the newest copy as `re: "…" -- `, to quote an answer back to an agent |
 | `electric-pair` | type brackets and quotes in pairs, like Emacs' `electric-pair-mode`: `(` gives `(\|)`, `)` or Tab steps over the one after the cursor, Backspace takes an empty pair |
 | `scroll` | scroll a pane from the keyboard as the mouse wheel does, `M-[` up and `M-]` down: an agent's transcript, or the pane's history in copy mode |
+| `gloss` | a click on a term of the pane's project (its vocabulary: a glossary, a domain model) opens a small menu by it with the term's gloss; a second click in place opens it, say in a local server |
 | `slurp` | inside brackets or quotes, move the closer or opener out over the next word, or back in over the last, like paredit's slurp and barf: `(foo\|) bar` to `(foo\| bar)` |
 
 ## Requirements
@@ -347,6 +348,61 @@ rather than its input.
 but over a slow link (ssh, mosh) one split at that point could be taken
 for `M-[`.
 
+### gloss
+
+A click on a term, a word of the pane's vocabulary, opens a menu by it:
+
+```
+the Device runs here      ┌─Device──────────────────────────────────┐
+                          │ one of the person's machines, physical  │
+                          │ or virtual                              │
+                          ├─────────────────────────────────────────┤
+                          │ copy                                (y) │
+the Device runs here  →   │ open                                (o) │
+                          └─────────────────────────────────────────┘
+```
+
+Its `open` is on the row clicked, under the pointer, so a second click in
+place opens the term (`@gloss-open`); `y` copies it; any other click,
+Escape or `q` closes it. Near the top of the screen the menu goes below,
+`open` first. The click still reaches the program, as any click does; a
+drag that starts on a term selects as ever. A double-click on a term opens
+the menu rather than selecting the word (the menu's `copy` instead); on
+any other word it is as it was.
+
+The vocabulary is the pane's: a file found by walking up from the pane's
+folder, `.glossary` unless `@gloss-file` names others, or the file
+`@gloss-path` names, which may be set for a pane, window or session as
+well as globally (`tmux set -p @gloss-path ~/dev/b/.glossary`). As it is,
+a line a term, its name then its gloss (`#` begins a comment):
+
+```
+# NAME    GLOSS
+Device    one of the person's machines, physical or virtual
+NodeKind  what a Node is: core or relay
+```
+
+Any other file is read by `@gloss-command`, which prints a JSON object a
+line: `{"name": "Device", "gloss": "...", "more": ["level: Devices"]}` (the
+`more` lines show under the gloss, greyed). Names are single words: letters,
+digits, `_` and `-`, matched as written, case too, with punctuation around
+them (`Device,`, `(Device)`); not `device` or `Devices`.
+
+| option | |
+|---|---|
+| `@gloss-file` | the names of a vocabulary's file, looked for in the pane's folder and up [`.glossary`]; several separated by spaces, the first found in a folder taken |
+| `@gloss-path` | a vocabulary's file, instead of the one found [unset] |
+| `@gloss-command` | the command that reads one, `{}` the file [unset: the lines above] |
+| `@gloss-open` | the command `open` runs, `{name}` the term, `{}` its vocabulary's file, e.g. `open "http://127.0.0.1:8765/?concept={name}"` [unset: no `open`] |
+| `@gloss-width` | where the gloss wraps [`60`] |
+
+tmux tells a click on a term from any other itself, from a regex of the
+pane's terms (the pane option `@gloss-match`), so other clicks cost
+nothing; it is made when a pane gets the focus, is split, opened or
+respawned, and again when its file changes (`tmux-gloss refresh PANE`
+makes it at once). A vocabulary read by a command is kept, under
+`~/.cache/tmux-gloss/`, until its file or the command changes.
+
 ### quote-reply
 
 | option | |
@@ -569,6 +625,7 @@ bash tests/expand-region.test.sh
 bash tests/electric-pair.test.sh
 bash tests/slurp.test.sh
 bash tests/scroll.test.sh
+bash tests/gloss.test.sh
 bash tests/entry.test.sh           # tmux-tools.tmux
 bash tests/install.test.sh         # ./install
 ```

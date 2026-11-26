@@ -3,7 +3,7 @@
 #   run-shell /path/to/tmux-tools/tmux-tools.tmux
 # ). Binds the tools named in the @tmux-tools option, each with its own
 # `bind` (default: all of them; '' for none):
-#   set -g @tmux-tools 'dabbrev link jump-click expand-region quote-reply slurp scroll electric-pair'
+#   set -g @tmux-tools 'dabbrev link jump-click expand-region quote-reply slurp scroll gloss electric-pair'
 # Set the tools' own options (README.md) before this runs.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$DIR/lib/requirements.sh"
@@ -25,7 +25,7 @@ done
 if tmux show-options -gq @tmux-tools | grep -q .; then
     tools=$(tmux show-options -gqv @tmux-tools)
 else
-    tools='dabbrev link jump-click expand-region quote-reply slurp scroll electric-pair'
+    tools='dabbrev link jump-click expand-region quote-reply slurp scroll gloss electric-pair'
 fi
 # electric-pair last: its Tab wraps the Tab bound before it (dabbrev's).
 case " $tools " in
