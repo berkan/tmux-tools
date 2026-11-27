@@ -353,19 +353,22 @@ for `M-[`.
 A click on a term, a word of the pane's vocabulary, opens a menu by it:
 
 ```
-the Device runs here      ┌─Device──────────────────────────────────┐
-                          │ one of the person's machines, physical  │
-                          │ or virtual                              │
-                          ├─────────────────────────────────────────┤
-                          │ copy                                (y) │
-the Device runs here  →   │ open                                (o) │
-                          └─────────────────────────────────────────┘
+  ┌─Device──────────────────────────────────┐
+  │ one of the person's machines, physical  │
+  │ or virtual                              │
+  ├─────────────────────────────────────────┤
+  │ copy                                (y) │
+  │ open                                (o) │
+  └─────────────────────────────────────────┘
+the Device runs here
 ```
 
-Its `open` is on the row clicked, under the pointer, so a second click in
-place opens the term (`@gloss-open`); `y` copies it; any other click,
+It sits beside the row clicked, which stays in sight, with `open` next to
+it: a click there opens the term (`@gloss-open`); `y` copies it; any other click,
 Escape or `q` closes it. Near the top of the screen the menu goes below,
-`open` first. The click still reaches the program, as any click does; a
+`open` first. With `@gloss-place under`, `open` is on the row clicked,
+under the pointer, so that a second click in place opens the term; the
+menu then hides some of the row. The click still reaches the program, as any click does; a
 drag that starts on a term selects as ever. A double-click on a term opens
 the menu rather than selecting the word (the menu's `copy` instead); on
 any other word it is as it was.
@@ -412,6 +415,7 @@ vocabulary.
 | `@gloss-pattern` | a regex: the words it matches are terms too [unset] |
 | `@gloss-open` | the command `open` runs, `{name}` the term, `{}` its vocabulary's file, e.g. `open "http://127.0.0.1:8765/?concept={name}"` [unset: no `open`] |
 | `@gloss-width` | where the gloss wraps [`60`] |
+| `@gloss-place` | where the menu is: `beside` the row clicked, or `under` the pointer, `open` on the row [`beside`] |
 | `@gloss-style`, `@gloss-border-style` | the menu's style and its border's, e.g. `bg=default,fg=default` for the terminal's own colours; tmux 3.4 on [unset: tmux's `menu-style`, `menu-border-style`] |
 
 tmux tells a click on a term from any other itself, from a regex of the

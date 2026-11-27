@@ -185,12 +185,26 @@ MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' 'the Device runs 
 click 7 11
 expect "a menu, its title the term" yes "$(screen | grep -qF '─Device─' && echo yes || echo no)"
 expect "  ... with its gloss" yes "$(screen | grep -qF "one of the person's machines" && echo yes || echo no)"
-expect "  ... its last item, open, on the row clicked" yes "$(screen | sed -n 11p | grep -qF 'open' && echo yes || echo no)"
+expect "  ... above the row clicked, which stays as it was" "the Device runs here" "$(screen | sed -n 11p | sed 's/ *$//')"
+expect "  ... its last item, open, next to it" yes "$(screen | sed -n 9p | grep -qF 'open' && echo yes || echo no)"
 expect "the program got the click too" "M 7 11
 m 7 11" "$(cat "$SCRATCH/clicks")"
-click 7 11
-expect "a second click in place opens it, with the vocabulary's file" "Device $SCRATCH/proj/.glossary" "$(cat "$SCRATCH/opened" 2>/dev/null)"
+click 7 9
+expect "a click on open opens it, with the vocabulary's file" "Device $SCRATCH/proj/.glossary" "$(cat "$SCRATCH/opened" 2>/dev/null)"
 expect "  ... and the menu is gone" no "$(screen | grep -qF '─Device─' && echo yes || echo no)"
+rm -f "$SCRATCH/opened"
+tmux set -g @gloss-place under
+MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' 'the Device runs here'
+click 7 11
+expect "@gloss-place under: open on the row clicked" yes "$(screen | sed -n 11p | grep -qF 'open' && echo yes || echo no)"
+click 7 11
+expect "  ... so a second click in place opens it" "Device $SCRATCH/proj/.glossary" "$(cat "$SCRATCH/opened" 2>/dev/null)"
+MOUSE=1 prog "$SCRATCH/proj/src" '' 'the Device on the second row'
+click 7 2
+expect "  ... near the top: below, open its first item, on the row clicked" "yes yes" \
+    "$(screen | grep -qF '─Device─' && echo yes || echo no) $(screen | sed -n 2p | grep -qF 'open' && echo yes || echo no)"
+O send-keys q; sleep 0.3
+tmux set -gu @gloss-place
 
 MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' 'a NodeKind here'
 click 4 11
@@ -200,8 +214,8 @@ expect "  ... indented lines as written" yes "$(screen | grep -qF '│   core, o
 O send-keys q; sleep 0.3
 MOUSE=1 prog "$SCRATCH/proj/src" '' 'the Device on the second row'
 click 7 2
-expect "near the top: below the row, open its first item, on the row clicked" "yes yes" \
-    "$(screen | grep -qF '─Device─' && echo yes || echo no) $(screen | sed -n 2p | grep -qF 'open' && echo yes || echo no)"
+expect "near the top: below the row, which stays as it was, open its first item" "the Device on the second row yes" \
+    "$(screen | sed -n 2p | sed 's/ *$//') $(screen | sed -n 4p | grep -qF 'open' && echo yes || echo no)"
 O send-keys q; sleep 0.3
 expect "  ... q closes it" no "$(screen | grep -qF '─Device─' && echo yes || echo no)"
 # A lone Escape is held a moment on its way through the two servers.

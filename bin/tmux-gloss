@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 # tmux-gloss — a click on a term of the pane's vocabulary opens a small menu
 # by it: the term, its gloss, copy, and open (when @gloss-open says how). The
-# menu's open is under the pointer, so a second click in place opens the term.
+# menu is beside the row clicked, which stays in sight, open next to it; with
+# @gloss-place under, open is under the pointer, so that a second click in
+# place opens the term (the menu then hides some of the row).
 #
 # A vocabulary is a file found by walking up from the pane's folder (one of
 # the names in @gloss-file, default .glossary), or the one @gloss-path names
@@ -240,15 +242,18 @@ def menu_command(pane, client, word, x, y):
     cx = int(left) + int(x)
     cy = int(top) + int(y) + (1 if status != 'off' and position == 'top' else 0)
     # -y is the row below the menu's bottom border. Above the row clicked,
-    # open last, on that row; with no room above, below it, open first.
+    # open last; with no room above, below it, open first. Beside the row
+    # (@gloss-place beside, the default), which stays in sight; under the
+    # pointer (under), open on the row, so that a second click in place opens.
     rows = [('-' + (menu_text(t, styles=True) or ' '), '', '') for t in text] + [('', '', '')] + [
         (label, key, command) for label, key, command in actions]
     height = len(rows) + 2
-    if cy + 2 - height >= 0:
-        at_y = cy + 2
+    under = option(pane, '@gloss-place') == 'under'
+    if cy + (2 if under else 0) - height >= 0:
+        at_y = cy + 2 if under else cy
     else:
         rows.reverse()
-        at_y = cy - 1 + height
+        at_y = cy + (-1 if under else 1) + height
     items = [w for row in rows for w in (row if row[0] else ('',))]
     styles = [w for flag, opt in (('-s', '@gloss-style'), ('-S', '@gloss-border-style'))
               for w in ((flag, option(pane, opt)) if option(pane, opt) else ())]
