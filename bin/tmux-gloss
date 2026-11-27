@@ -5,7 +5,9 @@
 #
 # A vocabulary is a file found by walking up from the pane's folder (one of
 # the names in @gloss-file, default .glossary), or the one @gloss-path names
-# (in any scope: pane, window, session or global). As it is, a line per term,
+# (in any scope: pane, window, session or global). The folder is the one
+# @gloss-dir-command prints, if set and it prints one ({pane} is the pane's
+# id), for a program that works elsewhere than its pane's folder. As it is, a line per term,
 # tab-separated, NAME<tab>GLOSS, or NAME alone for a term with no gloss; a
 # line starting # is a comment. In GLOSS, \n is a line break (the spaces
 # after it indent the line), \t a tab, \\ a backslash.
@@ -15,7 +17,9 @@
 # word (no ^ or $), makes the words it matches terms too, with no gloss
 # unless the vocabulary has one: [A-Z][a-z]+([A-Z][a-z]+)+, every
 # WikiWord. In a gloss, #[...] is a tmux style
-# (#[fg=colour4], #[bold]); any other # shows as it is.
+# (#[fg=colour4], #[bold]); any other # shows as it is. The menu is in
+# @gloss-style and @gloss-border-style if set (tmux 3.4 on), else in
+# tmux's menu-style.
 # Terms are single words, letters, digits and _, matched as written (case
 # too), with punctuation around them.
 #
@@ -61,13 +65,28 @@ def option(pane, name):
     return tmux('display-message', '-p', '-t', pane, f'#{{{name}}}')
 
 
+def folder_of(pane):
+    """Where PANE works: what @gloss-dir-command prints for it, else its folder."""
+    command = option(pane, '@gloss-dir-command')
+    if command:
+        try:
+            done = subprocess.run(command.replace('{pane}', shlex.quote(pane)), shell=True,
+                                  stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=5)
+            folder = os.path.expanduser(done.stdout.strip())
+            if folder and os.path.isdir(folder):
+                return folder
+        except subprocess.TimeoutExpired:
+            pass
+    return tmux('display-message', '-p', '-t', pane, '#{pane_current_path}')
+
+
 def find(pane):
     path = option(pane, '@gloss-path')
     if path:
         path = os.path.expanduser(path)
         return path if os.path.isfile(path) else None
     names = (option(pane, '@gloss-file') or '.glossary').split()
-    folder = tmux('display-message', '-p', '-t', pane, '#{pane_current_path}')
+    folder = folder_of(pane)
     while folder:
         for name in names:
             if os.path.isfile(os.path.join(folder, name)):
@@ -231,7 +250,10 @@ def menu_command(pane, client, word, x, y):
         rows.reverse()
         at_y = cy - 1 + height
     items = [w for row in rows for w in (row if row[0] else ('',))]
-    args = ['display-menu', '-t', pane, '-x', str(max(0, cx - 2)), '-y', str(at_y), '-T', menu_text(name), '--', *items]
+    styles = [w for flag, opt in (('-s', '@gloss-style'), ('-S', '@gloss-border-style'))
+              for w in ((flag, option(pane, opt)) if option(pane, opt) else ())]
+    args = ['display-menu', '-t', pane, *styles, '-x', str(max(0, cx - 2)), '-y', str(at_y), '-T', menu_text(name),
+            '--', *items]
     return ' '.join(tmux_quote(a) for a in args) + '\n'
 
 

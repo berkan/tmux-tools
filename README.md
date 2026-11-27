@@ -407,10 +407,12 @@ vocabulary.
 |---|---|
 | `@gloss-file` | the names of a vocabulary's file, looked for in the pane's folder and up [`.glossary`]; several separated by spaces, the first found in a folder taken |
 | `@gloss-path` | a vocabulary's file, instead of the one found [unset] |
+| `@gloss-dir-command` | a command that prints the folder a pane works in, `{pane}` its id, for a program that works elsewhere than the pane's folder (an agent in a git worktree); printing nothing, the pane's folder [unset] |
 | `@gloss-command` | the command that reads one, `{}` the file [unset: the lines above] |
 | `@gloss-pattern` | a regex: the words it matches are terms too [unset] |
 | `@gloss-open` | the command `open` runs, `{name}` the term, `{}` its vocabulary's file, e.g. `open "http://127.0.0.1:8765/?concept={name}"` [unset: no `open`] |
 | `@gloss-width` | where the gloss wraps [`60`] |
+| `@gloss-style`, `@gloss-border-style` | the menu's style and its border's, e.g. `bg=default,fg=default` for the terminal's own colours; tmux 3.4 on [unset: tmux's `menu-style`, `menu-border-style`] |
 
 tmux tells a click on a term from any other itself, from a regex of the
 pane's terms and `@gloss-pattern` (the pane option `@gloss-match`), so

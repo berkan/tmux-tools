@@ -85,6 +85,21 @@ tmux set -g @gloss-path "$SCRATCH/elsewhere/.glossary"
 prog "$SCRATCH/other" 'a Widget'
 expect "@gloss-path names one instead" "1 0" "$(matches Widget) $(matches Device)"
 tmux set -gu @gloss-path
+cat > "$SCRATCH/dir-cmd" <<EOF
+#!/bin/sh
+echo "\$1" > "$SCRATCH/dir-cmd.log"
+cat "$SCRATCH/dir-cmd.out"
+EOF
+chmod +x "$SCRATCH/dir-cmd"
+echo "$SCRATCH/proj" > "$SCRATCH/dir-cmd.out"
+tmux set -g @gloss-dir-command "$SCRATCH/dir-cmd {pane}"
+prog "$SCRATCH/other" 'a Device'
+expect "@gloss-dir-command: the folder it prints for the pane, not the pane's own" "1 $PANE" \
+    "$(matches Device) $(cat "$SCRATCH/dir-cmd.log")"
+: > "$SCRATCH/dir-cmd.out"
+"$GLOSS" refresh "$PANE"
+expect "  ... printing nothing: the pane's own" "0" "$(matches Device)"
+tmux set -gu @gloss-dir-command
 cat > "$SCRATCH/vocab-cmd" <<EOF
 #!/bin/sh
 echo "\$1" >> "$SCRATCH/vocab-cmd.log"
@@ -121,6 +136,17 @@ expect "  ... a line wrapped keeps its indentation" \
     an indented line long enough to wrap
     at the width, which is forty here" "$(lines Long)"
 expect "  ... no gloss: says so" "(no gloss)" "$(lines Bare)"
+args() { "$GLOSS" menu "$PANE" client Device 4 12; python3 -c '
+import shlex, sys
+words = shlex.split(open(sys.argv[1]).read())
+print(" ".join(w for i, w in enumerate(words[:words.index("--")]) if w in ("-s", "-S") or words[i - 1] in ("-s", "-S")))' \
+    "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
+expect "the menu in tmux's menu-style" "" "$(args)"
+tmux set -g @gloss-style 'bg=default,fg=default'
+tmux set -g @gloss-border-style 'fg=colour8'
+expect "  ... or @gloss-style's and @gloss-border-style's" "-s bg=default,fg=default -S fg=colour8" "$(args)"
+tmux set -gu @gloss-style
+tmux set -gu @gloss-border-style
 tmux set -gu @gloss-width
 
 echo "@gloss-pattern: terms by a regex"
