@@ -233,7 +233,10 @@ def menu_command(pane, client, word, x, y):
         return ''
     term = terms.get(name, {'gloss': '', 'more': []})
     width = max(20, int(option(pane, '@gloss-width') or 60))
-    text = gloss_lines([p for p in [term['gloss'], *term['more']] if p], width) or ['(no gloss)']
+    # tmux dims a disabled item, as the gloss's lines are: the gloss's own
+    # undimmed, to be read; its more lines dim, as is (no gloss).
+    text = ['#[nodim]' + menu_text(t, styles=True) for t in gloss_lines([term['gloss']] if term['gloss'] else [], width)] + [
+        menu_text(t, styles=True) for t in gloss_lines(term['more'], width)] or ['(no gloss)']
     actions = [('copy', 'y', f'run-shell "{ME} copy {name}"')]
     if option(pane, '@gloss-open'):
         actions.append(('open', 'o', f'run-shell -b "{ME} open {pane} {name}"'))
@@ -245,7 +248,7 @@ def menu_command(pane, client, word, x, y):
     # open last; with no room above, below it, open first. Beside the row
     # (@gloss-place beside, the default), which stays in sight; under the
     # pointer (under), open on the row, so that a second click in place opens.
-    rows = [('-' + (menu_text(t, styles=True) or ' '), '', '') for t in text] + [('', '', '')] + [
+    rows = [('-' + (t if t not in ('', '#[nodim]') else ' '), '', '') for t in text] + [('', '', '')] + [
         (label, key, command) for label, key, command in actions]
     height = len(rows) + 2
     under = option(pane, '@gloss-place') == 'under'

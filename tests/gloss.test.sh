@@ -126,7 +126,14 @@ import shlex, sys
 words = shlex.split(open(sys.argv[1]).read())
 items = words[words.index("--") + 1:]
 for i in range(0, len(items)):
-    if items[i].startswith("-"): print(items[i][1:])' "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
+    if items[i].startswith("-"): print(items[i][1:].removeprefix("#[nodim]"))' "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
+# dims WORD: each line of its gloss, N if shown at full strength, D if dim
+# (tmux dims a disabled item, which the gloss's lines are).
+dims() { "$GLOSS" menu "$PANE" client "$1" 4 12; python3 -c '
+import shlex, sys
+words = shlex.split(open(sys.argv[1]).read())
+items = words[words.index("--") + 1:]
+print("".join("N" if i.startswith("-#[nodim]") else "D" for i in items if i.startswith("-")))' "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
 expect "\\n a line break, the spaces after it kept; #[style] passed, any other # shown as it is" \
 "what a Node is:
   core, or
@@ -136,6 +143,7 @@ expect "  ... a line wrapped keeps its indentation" \
     an indented line long enough to wrap
     at the width, which is forty here" "$(lines Long)"
 expect "  ... no gloss: says so" "(no gloss)" "$(lines Bare)"
+expect "  ... a gloss at full strength; more lines, and no gloss, dim" "NNN D" "$(dims NodeKind) $(dims Bare)"
 args() { "$GLOSS" menu "$PANE" client Device 4 12; python3 -c '
 import shlex, sys
 words = shlex.split(open(sys.argv[1]).read())

@@ -416,7 +416,7 @@ vocabulary.
 | `@gloss-open` | the command `open` runs, `{name}` the term, `{}` its vocabulary's file, e.g. `open "http://127.0.0.1:8765/?concept={name}"` [unset: no `open`] |
 | `@gloss-width` | where the gloss wraps [`60`] |
 | `@gloss-place` | where the menu is: `beside` the row clicked, or `under` the pointer, `open` on the row [`beside`] |
-| `@gloss-style`, `@gloss-border-style` | the menu's style and its border's, e.g. `bg=default,fg=default` for the terminal's own colours; tmux 3.4 on [unset: tmux's `menu-style`, `menu-border-style`] |
+| `@gloss-style`, `@gloss-border-style` | the menu's style and its border's, e.g. `bg=terminal,fg=terminal` for the terminal's own colours (`default` keeps `menu-style`'s); tmux 3.4 on [unset: tmux's `menu-style`, `menu-border-style`] |
 
 tmux tells a click on a term from any other itself, from a regex of the
 pane's terms and `@gloss-pattern` (the pane option `@gloss-match`), so
