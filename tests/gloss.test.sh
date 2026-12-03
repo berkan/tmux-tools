@@ -280,6 +280,22 @@ resume r
 peek p" "$(klines aaaa 20 "see $ID here")"
 expect "  ... the command given the match and the pane, in the pane's folder" "$ID $PANE $SCRATCH/proj/src" \
     "$(cat "$SCRATCH/kind-cmd.log")"
+# klines_at Y WORD X LINE: as klines, clicked on row Y
+klines_at() { local y="$1"; shift; "$GLOSS" menu "$PANE" client "$1" "$2" "$y" "$3"; python3 -c '
+import shlex, sys
+words = shlex.split(open(sys.argv[1]).read())
+items = words[words.index("--") + 1:]
+i = 0
+while i < len(items):
+    if items[i].startswith("-"): print(items[i][1:].removeprefix("#[nodim]")); i += 3
+    elif items[i]: print(items[i], items[i + 1]); i += 3
+    else: i += 1' "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
+expect "  ... near the top, below the row: the actions first, next to it, the gloss's lines in their order" "peek p
+resume r
+copy y
+live, idle
+started today
+recap: it works" "$(klines_at 1 aaaa 20 "see $ID here")"
 expect "  ... a click beside it on the line: no menu" "" "$(klines see 1 "see $ID here")"
 expect "  ... after a wide character, columns counted as cells" "sess one" \
     "$(klines aaaa 22 "日本 $ID here" | head -1)"

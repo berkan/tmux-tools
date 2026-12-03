@@ -411,14 +411,16 @@ def menu_lines(pane, x, y, name, term, actions):
     # open last; with no room above, below it, open first. Beside the row
     # (@gloss-place beside, the default), which stays in sight; under the
     # pointer (under), open on the row, so that a second click in place opens.
-    rows = [('-' + (t if t not in ('', '#[nodim]') else ' '), '', '') for t in text] + [('', '', '')] + [
-        (label, key, command) for label, key, command in actions]
+    lines = [('-' + (t if t not in ('', '#[nodim]') else ' '), '', '') for t in text]
+    rows = lines + [('', '', '')] + list(actions)
     height = len(rows) + 2
     under = option(pane, '@gloss-place') == 'under'
     if cy + (2 if under else 0) - height >= 0:
         at_y = cy + 2 if under else cy
     else:
-        rows.reverse()
+        # Below the row: the actions first, the last nearest it; the gloss's
+        # lines after them, in their order (read top to bottom as ever).
+        rows = list(reversed(actions)) + [('', '', '')] + lines
         at_y = cy + (-1 if under else 1) + height
     items = [w for row in rows for w in (row if row[0] else ('',))]
     styles = [w for flag, opt in (('-s', '@gloss-style'), ('-S', '@gloss-border-style'))
