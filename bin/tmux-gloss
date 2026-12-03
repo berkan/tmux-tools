@@ -81,8 +81,23 @@ def tmux(*args):
     return subprocess.run(['tmux', *args], capture_output=True, text=True).stdout.rstrip('\n')
 
 
+# What a click reads of its pane, all in one call to tmux (a call is some
+# milliseconds, and a click is waited for); any other name, a call of its own.
+READ = ('@gloss-kinds', '@gloss-dir-command', '@gloss-path', '@gloss-file', '@gloss-command', '@gloss-pattern',
+        '@gloss-open', '@gloss-width', '@gloss-place', '@gloss-style', '@gloss-border-style',
+        'pane_current_path', 'pane_left', 'pane_top', 'status', 'status-position')
+SEP = '\x1f'
+_read = {}
+
+
 def option(pane, name):
-    """NAME as PANE sees it: the pane's, else its window's, session's or the global one."""
+    """NAME as PANE sees it: the pane's, else its window's, session's or the
+    global one; read once a process (set-option by this process: forget)."""
+    if pane not in _read:
+        values = tmux('display-message', '-p', '-t', pane, SEP.join(f'#{{{n}}}' for n in READ)).split(SEP)
+        _read[pane] = dict(zip(READ, values)) if len(values) == len(READ) else {}
+    if name in _read[pane]:
+        return _read[pane][name]
     return tmux('display-message', '-p', '-t', pane, f'#{{{name}}}')
 
 
@@ -98,7 +113,7 @@ def folder_of(pane):
                 return folder
         except subprocess.TimeoutExpired:
             pass
-    return tmux('display-message', '-p', '-t', pane, '#{pane_current_path}')
+    return option(pane, 'pane_current_path')
 
 
 def find(pane):
@@ -171,17 +186,17 @@ def vocabulary(pane, path):
     return terms
 
 
-def kinds_file():
-    path = tmux('show-options', '-gqv', '@gloss-kinds')
+def kinds_file(pane=None):
+    path = option(pane, '@gloss-kinds') if pane else tmux('show-options', '-gqv', '@gloss-kinds')
     config = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
     return os.path.expanduser(path) if path else os.path.join(config, 'tmux-gloss', 'kinds')
 
 
-def kinds():
+def kinds(pane=None):
     """The kinds file's kinds, [(name, regex, command)], in its order."""
     out = []
     try:
-        with open(kinds_file(), encoding='utf-8') as f:
+        with open(kinds_file(pane), encoding='utf-8') as f:
             lines = f.read().splitlines()
     except OSError:
         return out
@@ -196,9 +211,9 @@ def kinds():
     return out
 
 
-def refresh_kinds():
+def refresh_kinds(pane=None):
     """@gloss-kind-match, the global option tmux tests a line clicked with."""
-    found = kinds()
+    found = kinds(pane)
     if found:
         tmux('set-option', '-g', '@gloss-kind-match', '|'.join(f'({k[1].pattern})' for k in found))
     else:
@@ -207,7 +222,7 @@ def refresh_kinds():
 
 
 def refresh(pane):
-    refresh_kinds()
+    refresh_kinds(pane)
     path = find(pane)
     terms = vocabulary(pane, path) if path else {}
     pattern = option(pane, '@gloss-pattern')
@@ -277,7 +292,9 @@ def menu(pane, client, word, x, y, line=''):
     os.makedirs(cache_dir(), exist_ok=True)
     text = kind_menu(pane, int(x), int(y), line) if line else None
     if text is None:
-        text = menu_command(pane, client, word, x, y)
+        # With LINE the click may have come for a kind: then, a word that is
+        # not a term by tmux's own test has no menu (and needs no refresh).
+        text = menu_command(pane, client, word, x, y) if not line or tmux_matches(pane, word) else ''
     with open(menu_file(pane), 'w') as f:
         f.write(text)
 
@@ -286,13 +303,13 @@ def cells(s):
     return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 0 if unicodedata.combining(c) else 1 for c in s)
 
 
-def kind_at(line, x):
+def kind_at(pane, line, x):
     """The kind whose thing on LINE covers cell X, and the thing: (kind, text),
     or None. A thing is a match that is not part of a longer word, without
     the punctuation that may end a sentence after it (sess://a/b. Then);
     where several cover X, the longest (an id's beginning is a short id)."""
     best = None
-    for kind in kinds():
+    for kind in kinds(pane):
         for m in kind[1].finditer(line):
             text = m.group().rstrip('.,;:!?')
             begin, end = m.start(), m.start() + len(text)
@@ -311,11 +328,11 @@ def actions_file(pane):
 def kind_menu(pane, x, y, line):
     """The menu for the kind's thing at X on LINE: '' when its command
     prints nothing, None when no kind's thing is there."""
-    found = kind_at(line, x)
+    found = kind_at(pane, line, x)
     if not found:
         return None
     (name, _, command), thing = found
-    folder = folder_of(pane)
+    folder = option(pane, 'pane_current_path')
     run = command.replace('{pane}', shlex.quote(pane)).replace('{}', shlex.quote(thing))
     try:
         done = subprocess.run(['sh', '-c', run], cwd=folder, capture_output=True, text=True,
@@ -366,7 +383,7 @@ def menu_command(pane, client, word, x, y):
     name = re.sub(r'^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', '', word)
     # The binding came here because tmux matched the word (a name, or
     # @gloss-pattern): a word not in the vocabulary is the pattern's.
-    if not name or not (name in terms or tmux_matches(pane, word)):
+    if not name:
         return ''
     term = terms.get(name, {'gloss': '', 'more': []})
     actions = [('copy', 'y', f'run-shell "{ME} copy {name}"')]
@@ -387,8 +404,7 @@ def menu_lines(pane, x, y, name, term, actions):
     # undimmed, to be read; its more lines dim, as is (no gloss).
     text = ['#[nodim]' + menu_text(t, styles=True) for t in gloss_lines([term['gloss']] if term['gloss'] else [], width)] + [
         menu_text(t, styles=True) for t in gloss_lines(term['more'], width)] or ['(no gloss)']
-    left, top, status, position = tmux('display-message', '-p', '-t', pane,
-                                       '#{pane_left} #{pane_top} #{status} #{status-position}').split()
+    left, top, status, position = (option(pane, n) for n in ('pane_left', 'pane_top', 'status', 'status-position'))
     cx = int(left) + int(x)
     cy = int(top) + int(y) + (1 if status != 'off' and position == 'top' else 0)
     # -y is the row below the menu's bottom border. Above the row clicked,
