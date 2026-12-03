@@ -25,23 +25,36 @@
 # Terms are single words, letters, digits and _, matched as written (case
 # too), with punctuation around them.
 #
+# Kinds are things a regex finds anywhere on a line (a session's id, a
+# ticket), glossed when clicked by a command: the kinds file (@gloss-kinds,
+# default ~/.config/tmux-gloss/kinds), a line a kind, NAME REGEX COMMAND,
+# separated by blanks (the regex has none), {} in COMMAND the text matched
+# and {pane} the pane. It runs in the pane's folder and prints a JSON object:
+# {"title", "gloss", "more", "actions": [{"label", "key", "run" | "popup"}]},
+# a run action's command run in the background, a popup's in a popup, both
+# in the pane's folder; printing nothing, there is no menu.
+#
 #   tmux-gloss bind            bind the click (MouseUp1Pane, in the root and
 #                              copy-mode tables, around what was bound there)
 #                              and the hooks that keep each pane's terms
 #   tmux-gloss refresh PANE    PANE's vocabulary: its terms as a regex in the
 #                              pane option @gloss-match, the file in
 #                              @gloss-vocabulary (read again when it changes)
-#   tmux-gloss menu PANE CLIENT WORD X Y
-#                              the menu for WORD, clicked at X Y in PANE, as
+#   tmux-gloss menu PANE CLIENT WORD X Y [LINE]
+#                              the menu for WORD, clicked at X Y in PANE (on
+#                              LINE, for kinds), as
 #                              a display-menu command in menu_file(PANE),
 #                              which the click's binding sources: a menu
 #                              opened by a command takes no clicks, one
 #                              opened by the click's own binding does
 #   tmux-gloss open PANE NAME  @gloss-open, its {name} NAME, {} the file
 #   tmux-gloss copy NAME       NAME to tmux's buffer and the clipboard
+#   tmux-gloss act PANE N      the menu's Nth action of a kind (in a popup's
+#                              terminal, for a popup action)
 #
 # Nothing is run on a click that is not on a term: tmux decides it from
-# @gloss-match. A click on a term still reaches the program, as any click.
+# @gloss-match, and for kinds from @gloss-kind-match, the kinds' regexes,
+# tested on the whole line clicked (tmux's words end at - and .). A click on a term still reaches the program, as any click.
 import hashlib
 import json
 import os
@@ -49,13 +62,19 @@ import re
 import shlex
 import subprocess
 import sys
+import unicodedata
 
 ME = os.path.abspath(__file__)
 NAME = re.compile(r'[A-Za-z0-9_]+')
+# Two word characters: a match that ends or starts so is part of a longer word.
+WORDY = re.compile(r'\w\w')
 STYLE = re.compile(r'(#\[[^\]#]*\])')
 HOOK = 71                       # the hooks' index, so that bind replaces its own
 # A click's word, with punctuation around it, is one of the pane's terms.
 IS_TERM = '#{&&:#{@gloss-match},#{m/r:#{@gloss-match},#{mouse_word}}}'
+# Or the line clicked has a kind's thing in it (where, the menu sees).
+IS_KIND = '#{&&:#{@gloss-kind-match},#{m/r:#{@gloss-kind-match},#{mouse_line}}}'
+CLICKED = f'#{{||:{IS_TERM},{IS_KIND}}}'
 
 
 def tmux(*args):
@@ -152,7 +171,43 @@ def vocabulary(pane, path):
     return terms
 
 
+def kinds_file():
+    path = tmux('show-options', '-gqv', '@gloss-kinds')
+    config = os.environ.get('XDG_CONFIG_HOME') or os.path.expanduser('~/.config')
+    return os.path.expanduser(path) if path else os.path.join(config, 'tmux-gloss', 'kinds')
+
+
+def kinds():
+    """The kinds file's kinds, [(name, regex, command)], in its order."""
+    out = []
+    try:
+        with open(kinds_file(), encoding='utf-8') as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return out
+    for line in lines:
+        parts = line.split(None, 2)
+        if len(parts) < 3 or line.startswith('#'):
+            continue
+        try:
+            out.append((parts[0], re.compile(parts[1]), parts[2]))
+        except re.error as e:
+            tmux('display-message', f'tmux-gloss: kind {parts[0]}: {e}')
+    return out
+
+
+def refresh_kinds():
+    """@gloss-kind-match, the global option tmux tests a line clicked with."""
+    found = kinds()
+    if found:
+        tmux('set-option', '-g', '@gloss-kind-match', '|'.join(f'({k[1].pattern})' for k in found))
+    else:
+        tmux('set-option', '-gu', '@gloss-kind-match')
+    return found
+
+
 def refresh(pane):
+    refresh_kinds()
     path = find(pane)
     terms = vocabulary(pane, path) if path else {}
     pattern = option(pane, '@gloss-pattern')
@@ -218,10 +273,92 @@ def wrap(text, width, indent):
     return lines
 
 
-def menu(pane, client, word, x, y):
+def menu(pane, client, word, x, y, line=''):
     os.makedirs(cache_dir(), exist_ok=True)
+    text = kind_menu(pane, int(x), int(y), line) if line else None
+    if text is None:
+        text = menu_command(pane, client, word, x, y)
     with open(menu_file(pane), 'w') as f:
-        f.write(menu_command(pane, client, word, x, y))
+        f.write(text)
+
+
+def cells(s):
+    return sum(2 if unicodedata.east_asian_width(c) in 'WF' else 0 if unicodedata.combining(c) else 1 for c in s)
+
+
+def kind_at(line, x):
+    """The kind whose thing on LINE covers cell X, and the thing: (kind, text),
+    or None. A thing is a match that is not part of a longer word, without
+    the punctuation that may end a sentence after it (sess://a/b. Then);
+    where several cover X, the longest (an id's beginning is a short id)."""
+    best = None
+    for kind in kinds():
+        for m in kind[1].finditer(line):
+            text = m.group().rstrip('.,;:!?')
+            begin, end = m.start(), m.start() + len(text)
+            if not text or WORDY.match(line[begin - 1:begin] + text[:1]) or WORDY.match(text[-1:] + line[end:end + 1]):
+                continue
+            start = cells(line[:begin])
+            if start <= x < start + cells(text) and (not best or len(text) > len(best[1])):
+                best = kind, text
+    return best
+
+
+def actions_file(pane):
+    return os.path.join(cache_dir(), f'actions-{pane.lstrip("%")}.json')
+
+
+def kind_menu(pane, x, y, line):
+    """The menu for the kind's thing at X on LINE: '' when its command
+    prints nothing, None when no kind's thing is there."""
+    found = kind_at(line, x)
+    if not found:
+        return None
+    (name, _, command), thing = found
+    folder = folder_of(pane)
+    run = command.replace('{pane}', shlex.quote(pane)).replace('{}', shlex.quote(thing))
+    try:
+        done = subprocess.run(['sh', '-c', run], cwd=folder, capture_output=True, text=True,
+                              stdin=subprocess.DEVNULL, timeout=10)
+    except subprocess.TimeoutExpired:
+        tmux('display-message', f'tmux-gloss: kind {name}: no answer in 10 seconds')
+        return ''
+    try:
+        got = json.loads(done.stdout) if done.stdout.strip() else None
+    except ValueError:
+        got = None
+    if not isinstance(got, dict):
+        if done.returncode or done.stdout.strip():
+            why = (done.stderr.strip() or 'not a JSON object').splitlines()[-1]
+            tmux('display-message', f'tmux-gloss: kind {name}: {why}')
+        return ''
+    actions = [a for a in got.get('actions') or [] if isinstance(a, dict) and (a.get('run') or a.get('popup'))]
+    with open(actions_file(pane), 'w') as f:
+        json.dump({'folder': folder, 'actions': actions}, f)
+    me = shlex.quote(ME)
+    items = [('copy', 'y', f'run-shell "{me} copy {shlex.quote(thing)}"')]
+    for i, a in enumerate(actions):
+        act = f'{me} act {pane} {i}'
+        title = menu_text(str(a.get('label') or a.get('run') or a.get('popup')))
+        items.append((title, str(a.get('key') or ''),
+                      f'run-shell -b "{act}"' if a.get('run') else
+                      f'display-popup -E -d {tmux_quote(folder)} -T {tmux_quote(" " + title + " ")} "{act}"'))
+    term = {'gloss': str(got.get('gloss') or ''), 'more': [str(m) for m in got.get('more') or []]}
+    return menu_lines(pane, x, y, str(got.get('title') or thing), term, items)
+
+
+def act(pane, n):
+    with open(actions_file(pane)) as f:
+        kept = json.load(f)
+    a = kept['actions'][int(n)]
+    if a.get('popup'):
+        os.chdir(kept['folder'])
+        os.execvp('sh', ['sh', '-c', a['popup']])
+    done = subprocess.run(['sh', '-c', a['run']], cwd=kept['folder'], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL)
+    if done.returncode:
+        tmux('display-message', f'tmux-gloss: {a.get("label") or "action"}: '
+                                f'{(done.stderr.strip() or f"exit {done.returncode}").splitlines()[-1]}')
 
 
 def menu_command(pane, client, word, x, y):
@@ -229,17 +366,27 @@ def menu_command(pane, client, word, x, y):
     name = re.sub(r'^[^A-Za-z0-9]+|[^A-Za-z0-9]+$', '', word)
     # The binding came here because tmux matched the word (a name, or
     # @gloss-pattern): a word not in the vocabulary is the pattern's.
-    if not name:
+    if not name or not (name in terms or tmux_matches(pane, word)):
         return ''
     term = terms.get(name, {'gloss': '', 'more': []})
+    actions = [('copy', 'y', f'run-shell "{ME} copy {name}"')]
+    if option(pane, '@gloss-open'):
+        actions.append(('open', 'o', f'run-shell -b "{ME} open {pane} {name}"'))
+    return menu_lines(pane, x, y, name, term, actions)
+
+
+def tmux_matches(pane, word):
+    """Whether WORD is a term by tmux's own test, @gloss-match."""
+    tmux('set-option', '-p', '-t', pane, '@gloss-word', word)
+    return tmux('display-message', '-p', '-t', pane, '#{&&:#{@gloss-match},#{m/r:#{@gloss-match},#{@gloss-word}}}') == '1'
+
+
+def menu_lines(pane, x, y, name, term, actions):
     width = max(20, int(option(pane, '@gloss-width') or 60))
     # tmux dims a disabled item, as the gloss's lines are: the gloss's own
     # undimmed, to be read; its more lines dim, as is (no gloss).
     text = ['#[nodim]' + menu_text(t, styles=True) for t in gloss_lines([term['gloss']] if term['gloss'] else [], width)] + [
         menu_text(t, styles=True) for t in gloss_lines(term['more'], width)] or ['(no gloss)']
-    actions = [('copy', 'y', f'run-shell "{ME} copy {name}"')]
-    if option(pane, '@gloss-open'):
-        actions.append(('open', 'o', f'run-shell -b "{ME} open {pane} {name}"'))
     left, top, status, position = tmux('display-message', '-p', '-t', pane,
                                        '#{pane_left} #{pane_top} #{status} #{status-position}').split()
     cx = int(left) + int(x)
@@ -294,13 +441,14 @@ def bind():
     me = shlex.quote(ME)
     # Not run-shell -b: the menu's command is written before it is sourced.
     menu_path = os.path.join(cache_dir(), 'menu-#{s/%//:pane_id}.tmux')
-    run = (f'run-shell "{me} menu #{{pane_id}} #{{client_name}} #{{q:mouse_word}} #{{mouse_x}} #{{mouse_y}}" ; '
+    run = (f'run-shell "{me} menu #{{pane_id}} #{{client_name}} #{{q:mouse_word}} #{{mouse_x}} #{{mouse_y}}'
+           f' #{{?{IS_KIND},#{{q:mouse_line}},}}" ; '
            f'source-file -qF {tmux_quote(menu_path)}')
     for table, passed in (('root', 'send-keys -M'), ('copy-mode', ''), ('copy-mode-vi', '')):
         before = bound(table, 'MouseUp1Pane') or passed
         # In the root table the click goes on to the program, term or not.
         on_term = f'{passed} ; {run}' if passed else run
-        args = ['bind-key', '-T', table, 'MouseUp1Pane', 'if-shell', '-F', IS_TERM, on_term]
+        args = ['bind-key', '-T', table, 'MouseUp1Pane', 'if-shell', '-F', CLICKED, on_term]
         tmux(*args, *([before] if before else []))
     refresh_ = f'run-shell -b "{me} refresh #{{pane_id}}"'
     for hook in ('pane-focus-in', 'window-pane-changed', 'session-window-changed', 'client-session-changed',
@@ -308,6 +456,7 @@ def bind():
         done = subprocess.run(['tmux', 'set-hook', '-g', f'{hook}[{HOOK}]', refresh_], capture_output=True, text=True)
         if done.returncode:
             print(f'tmux-gloss: hook {hook}: {done.stderr.strip()}', file=sys.stderr)
+    refresh_kinds()
 
 
 def main(argv):
@@ -316,8 +465,10 @@ def main(argv):
         bind()
     elif cmd == 'refresh' and len(rest) == 1:
         refresh(rest[0])
-    elif cmd == 'menu' and len(rest) == 5:
+    elif cmd == 'menu' and len(rest) in (5, 6):
         menu(*rest)
+    elif cmd == 'act' and len(rest) == 2:
+        act(*rest)
     elif cmd == 'open' and len(rest) == 2:
         open_(*rest)
     elif cmd == 'copy' and len(rest) == 1:

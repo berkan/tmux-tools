@@ -15,7 +15,7 @@ named.
 | `quote-reply` | paste the newest copy as `re: "…" -- `, to quote an answer back to an agent |
 | `electric-pair` | type brackets and quotes in pairs, like Emacs' `electric-pair-mode`: `(` gives `(\|)`, `)` or Tab steps over the one after the cursor, Backspace takes an empty pair |
 | `scroll` | scroll a pane from the keyboard as the mouse wheel does, `M-[` up and `M-]` down: an agent's transcript, or the pane's history in copy mode |
-| `gloss` | a click on a term of the pane's project (its vocabulary: a glossary, a domain model, or a regex) opens a small menu by it with the term's gloss; a second click in place opens it, say in a local server |
+| `gloss` | a click on a term of the pane's project (its vocabulary: a glossary, a domain model, or a regex) opens a small menu by it with the term's gloss; a second click in place opens it, say in a local server. A click on a thing of a kind you name by a regex (a session's id, a ticket) shows what a command says of it, with its actions |
 | `slurp` | inside brackets or quotes, move the closer or opener out over the next word, or back in over the last, like paredit's slurp and barf: `(foo\|) bar` to `(foo\| bar)` |
 
 ## Requirements
@@ -406,6 +406,64 @@ or `$`, e.g. `[A-Z][a-z]+([A-Z][a-z]+)+` for every WikiWord. It may be set
 for a pane, window or session as well as globally, with or without a
 vocabulary.
 
+#### Kinds
+
+A kind is a sort of thing a regex finds in a line, such as a session's id,
+glossed when it is clicked by a command that says what it is now and what
+can be done with it:
+
+```
+  ┌─claude · tmux-tools─────────────────────┐
+  │ live, idle · started 3 Dec 09:12        │
+  │ last active 11:40                       │
+  │ recap: the kinds of gloss, tested       │
+  ├─────────────────────────────────────────┤
+  │ copy                                (y) │
+  │ resume                              (r) │
+  │ preview                             (p) │
+  └─────────────────────────────────────────┘
+resume 1c0ffee0-aaaa-4bbb-8ccc-0123456789ab
+```
+
+The kinds file (`@gloss-kinds`, `~/.config/tmux-gloss/kinds`), a kind a
+line: its name, its regex, the command, separated by blanks (the regex has
+none). `{}` in the command is the thing clicked, `{pane}` the pane:
+
+```
+# NAME   REGEX                                      COMMAND
+session  [0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}  my-sessions gloss {}
+session  [0-9a-f]{8}                                my-sessions gloss {}
+uri      (sess://|hook://sess/)[A-Za-z0-9_./-]+     my-sessions gloss {}
+```
+
+The regex is matched in the whole line clicked, not in tmux's word (which
+ends at `-`, `.` and `/`), so it may take any characters; tmux tests the
+line with it as well, so it must be an extended regex that Python reads the
+same way (no `\b`, `\d` or lookarounds). A thing is a match that is not
+part of a longer word (`1c0ffee0` is not a short id inside a git hash), without
+`.` `,` `;` `:` `!` `?` after it (`sess://a/b.` at a sentence's end). When
+several cover the place clicked, the longest is taken (a whole id, not its
+short beginning), whichever kind it is.
+
+The command runs in the pane's folder and prints a JSON object, or nothing
+when what it was given is not one of its things (no menu then):
+
+```json
+{"title": "claude · tmux-tools",
+ "gloss": "live, idle · started 3 Dec 09:12\nlast active 11:40",
+ "more": ["recap: the kinds of gloss, tested"],
+ "actions": [{"label": "resume", "key": "r", "run": "my-sessions resume 1c0ffee0"},
+             {"label": "preview", "key": "p", "popup": "my-sessions show 1c0ffee0 | less -R"}]}
+```
+
+`gloss` and `more` are as a command's vocabulary has them (real line
+breaks, `#[...]` styles); the title is the thing itself when there is none.
+A `run` action runs in the background, saying in the status line if it
+fails; a `popup` action runs in a popup, a terminal of its own, for a
+command that shows or asks something. Both run in the pane's folder. `copy`
+(`y`) copies the thing. The menu waits for the command, up to 10 seconds,
+so a slow one is felt at each click.
+
 | option | |
 |---|---|
 | `@gloss-file` | the names of a vocabulary's file, looked for in the pane's folder and up [`.glossary`]; several separated by spaces, the first found in a folder taken |
@@ -416,6 +474,7 @@ vocabulary.
 | `@gloss-open` | the command `open` runs, `{name}` the term, `{}` its vocabulary's file, e.g. `open "http://127.0.0.1:8765/?concept={name}"` [unset: no `open`] |
 | `@gloss-width` | where the gloss wraps [`60`] |
 | `@gloss-place` | where the menu is: `beside` the row clicked, or `under` the pointer, `open` on the row [`beside`] |
+| `@gloss-kinds` | the kinds file [`~/.config/tmux-gloss/kinds`] |
 | `@gloss-style`, `@gloss-border-style` | the menu's style and its border's, e.g. `bg=terminal,fg=terminal` for the terminal's own colours (`default` keeps `menu-style`'s); tmux 3.4 on [unset: tmux's `menu-style`, `menu-border-style`] |
 
 tmux tells a click on a term from any other itself, from a regex of the
@@ -423,7 +482,10 @@ pane's terms and `@gloss-pattern` (the pane option `@gloss-match`), so
 other clicks cost nothing; it is made when a pane gets the focus, is split or
 opened, and again when its file changes; after changing
 `@gloss-pattern` or `@gloss-path`, `tmux-gloss refresh PANE` makes it at
-once (otherwise the pane's next focus does). A vocabulary read by a command is kept, under
+once (otherwise the pane's next focus does). A click on a kind's thing
+is told by the line's matching `@gloss-kind-match`, the kinds' regexes
+together, made when tmux-gloss binds and when a pane is refreshed; a click
+elsewhere on such a line runs `tmux-gloss` only to find nothing there. A vocabulary read by a command is kept, under
 `~/.cache/tmux-gloss/`, until its file or the command changes.
 
 ### quote-reply

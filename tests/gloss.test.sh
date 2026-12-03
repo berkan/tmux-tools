@@ -12,7 +12,7 @@ set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 GLOSS="$HERE/../bin/tmux-gloss"
 SCRATCH="$(cd "$(mktemp -d "${TMPDIR:-/tmp}/tmux-gloss-test.XXXXXX")" && pwd -P)"
-export TMUX_TMPDIR="$SCRATCH" XDG_CACHE_HOME="$SCRATCH/cache"
+export TMUX_TMPDIR="$SCRATCH" XDG_CACHE_HOME="$SCRATCH/cache" XDG_CONFIG_HOME="$SCRATCH/config"
 unset TMUX
 cleanup() {
     TMUX_TMPDIR="$SCRATCH/o" tmux kill-server 2>/dev/null || true
@@ -239,6 +239,94 @@ prog "$SCRATCH/proj/src" '' '' '' '' '' 'the Device runs here'
 drag 6 12 6
 expect "a drag from a term: no menu" no "$(screen | grep -qF '┌' && echo yes || echo no)"
 tmux send -t "$PANE" -X cancel 2>/dev/null || true
+
+echo "kinds: things a regex finds, glossed by a command when clicked"
+ID=1c0ffee0-aaaa-4bbb-8ccc-0123456789ab
+cat > "$SCRATCH/kind-cmd" <<EOF
+#!/bin/sh
+echo "\$1 \$2 \$(pwd -P)" >> "$SCRATCH/kind-cmd.log"
+[ "\$1" = "$ID" ] || exit 0
+printf '%s\n' '{"title": "sess one", "gloss": "live, idle\\nstarted today", "more": ["recap: it works"], "actions": [{"label": "resume", "key": "r", "run": "echo resumed \$(pwd -P) > $SCRATCH/acted"}, {"label": "peek", "key": "p", "popup": "echo peeked; sleep 5"}]}'
+EOF
+chmod +x "$SCRATCH/kind-cmd"
+mkdir -p "$SCRATCH/config/tmux-gloss"
+printf '%s\n' '# NAME  REGEX  COMMAND' \
+    "session  [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}  $SCRATCH/kind-cmd {} {pane}" \
+    > "$SCRATCH/config/tmux-gloss/kinds"
+"$GLOSS" refresh "$PANE"
+kind_gate() { tmux set -p -t "$PANE" @l "$1"; tmux display -p -t "$PANE" '#{&&:#{@gloss-kind-match},#{m/r:#{@gloss-kind-match},#{@l}}}'; }
+expect "the kinds file: a line with one of them passes tmux's test" "1 0" \
+    "$(kind_gate "see $ID here") $(kind_gate 'see 1c0ffee0 here')"
+# klines WORD X LINE: the menu's title, its lines, and its items' labels and keys
+klines() { "$GLOSS" menu "$PANE" client "$1" "$2" 12 "$3"; python3 -c '
+import shlex, sys
+words = shlex.split(open(sys.argv[1]).read())
+if "--" not in words: sys.exit()
+print(words[words.index("-T") + 1])
+items = words[words.index("--") + 1:]
+i = 0
+while i < len(items):
+    if items[i].startswith("-"): print(items[i][1:].removeprefix("#[nodim]")); i += 3
+    elif items[i]: print(items[i], items[i + 1]); i += 3
+    else: i += 1' "$XDG_CACHE_HOME/tmux-gloss/menu-${PANE#%}.tmux"; }
+: > "$SCRATCH/kind-cmd.log"
+prog "$SCRATCH/proj/src" "see $ID here"
+expect "a click on any part of one: its title, gloss, more, then copy and its actions" "sess one
+live, idle
+started today
+recap: it works
+copy y
+resume r
+peek p" "$(klines aaaa 20 "see $ID here")"
+expect "  ... the command given the match and the pane, in the pane's folder" "$ID $PANE $SCRATCH/proj/src" \
+    "$(cat "$SCRATCH/kind-cmd.log")"
+expect "  ... a click beside it on the line: no menu" "" "$(klines see 1 "see $ID here")"
+expect "  ... after a wide character, columns counted as cells" "sess one" \
+    "$(klines aaaa 22 "日本 $ID here" | head -1)"
+expect "  ... one the command prints nothing for: no menu" "" \
+    "$(klines aaaa 20 "see 2c0ffee0-aaaa-4bbb-8ccc-0123456789ab here")"
+printf '%s\n' "session  [0-9a-f]{8}  $SCRATCH/kind-cmd {} {pane}" \
+    "uri  (sess://|hook://sess/)[A-Za-z0-9_./-]+  $SCRATCH/kind-cmd {} {pane}" \
+    "session  [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}  $SCRATCH/kind-cmd {} {pane}" \
+    > "$SCRATCH/config/tmux-gloss/kinds"
+"$GLOSS" refresh "$PANE"
+: > "$SCRATCH/kind-cmd.log"
+klines 1c0f 6 "see 1c0ffee0 here" >/dev/null
+klines 1c0f 6 "see $ID here" >/dev/null
+klines x 10 "see sess://claudecode/$ID. Then" >/dev/null
+klines x 10 "or hook://sess/codex/1c0f/turn/3/prompt, too" >/dev/null
+klines 1c0f 6 "at 1c0ffee0aaaa4bbb8ccc0123 in git" >/dev/null
+klines 1c0f 6 "at x1c0ffee0 in git" >/dev/null
+expect "  ... a short id; the longest match of any kind; a URI without the stop after it; none inside a longer word" \
+"1c0ffee0
+$ID
+sess://claudecode/$ID
+hook://sess/codex/1c0f/turn/3/prompt" "$(cut -d' ' -f1 "$SCRATCH/kind-cmd.log")"
+printf '%s\n' "session  [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}  $SCRATCH/kind-cmd {} {pane}" \
+    > "$SCRATCH/config/tmux-gloss/kinds"
+tmux set -g @gloss-kinds "$SCRATCH/nowhere"
+"$GLOSS" refresh "$PANE"
+expect "@gloss-kinds names another file (here none): none" "0" "$(kind_gate "see $ID here")"
+tmux set -gu @gloss-kinds
+"$GLOSS" refresh "$PANE"
+
+MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' "see $ID here"
+: > "$SCRATCH/clicks"
+click 22 11
+expect "a click on one: the menu" yes "$(screen | grep -qF '─sess one─' && echo yes || echo no)"
+expect "  ... the program got the click too" "M 22 11
+m 22 11" "$(cat "$SCRATCH/clicks")"
+O send-keys r; sleep 0.8
+expect "  ... an action's key runs it, in the pane's folder" "resumed $SCRATCH/proj/src" "$(cat "$SCRATCH/acted" 2>/dev/null)"
+click 22 11; O send-keys p; sleep 0.8
+expect "  ... a popup action shows in a popup" yes "$(screen | grep -qF 'peeked' && echo yes || echo no)"
+O send-keys C-c; sleep 0.5
+MOUSE=1 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' '' "it's \"\$HOME\" #{pane_id} \\ $ID"
+click 30 11
+expect "  ... on a line with quotes, \$, #{} and \\ in it too" yes "$(screen | grep -qF '─sess one─' && echo yes || echo no)"
+O send-keys q; sleep 0.3
+click 2 11
+expect "a click on another word of its line: no menu" no "$(screen | grep -qF '┌' && echo yes || echo no)"
 
 echo "in copy mode"
 prog "$SCRATCH/proj/src" '' '' '' '' '' '' '' '' '' 'the Device runs here'
